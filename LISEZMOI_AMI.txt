@@ -1,0 +1,112 @@
+========================================================================
+  ALTERNANCE-SCRAPER — GUIDE DE DEMARRAGE (Windows)
+  Scraper + scoring + suivi de candidatures d'alternance/stage
+========================================================================
+
+Ce dossier NE CONTIENT AUCUNE info personnelle. Tu vas mettre LES TIENNES.
+Tout se configure dans 2 fichiers : .env (tes cles/identite) et profil.md
+(ton profil candidat). Rien n'est code en dur.
+
+------------------------------------------------------------------------
+1) CE QU'IL TE FAUT AVANT DE COMMENCER
+------------------------------------------------------------------------
+- Python 3.11 ou plus       -> https://www.python.org/downloads/
+  (a l'installation, COCHE "Add Python to PATH")
+- Claude Code (recommande, il fait l'installation avec toi)
+      https://claude.com/claude-code
+- Des comptes/cles gratuits :
+    * Notion  : un compte + une "database" qui recevra les offres
+                + une cle d'integration API (notion.so/my-integrations)
+    * Google Gemini : une cle API (pour scorer les offres) — gratuit
+    * France Travail : identifiants API (OAuth) — gratuit
+    * Gmail : un "mot de passe d'application" (pour lire tes reponses)
+  -> Le guide DEMARRAGE.md t'explique OU trouver chacune de ces cles.
+
+------------------------------------------------------------------------
+2) INSTALLATION (PowerShell, dans le dossier du projet)
+------------------------------------------------------------------------
+Ouvre le dossier decompresse, clic droit > "Ouvrir dans le Terminal"
+(ou lance PowerShell puis  cd  vers le dossier), puis :
+
+    python -m venv .venv
+    .venv\Scripts\activate
+    pip install -r requirements.txt
+
+(Si "playwright" est utilise, installe aussi les navigateurs :)
+    python -m playwright install chromium
+
+------------------------------------------------------------------------
+3) METTRE TES INFOS (tes 2 fichiers)
+------------------------------------------------------------------------
+    copy .env.example .env
+    copy profil.example.md profil.md
+
+Puis LE PLUS SIMPLE : ouvre Claude Code dans le dossier
+
+    claude
+
+et dis-lui :  "Aide-moi a configurer, suis DEMARRAGE.md"
+Il t'interviewe etape par etape (identite -> cles API -> base Notion ->
+CV -> parametres de recherche) et remplit .env et profil.md pour toi.
+
+(A la main, tu peux aussi editer .env et profil.md avec le Bloc-notes.)
+
+------------------------------------------------------------------------
+4) LANCER LE SCRAPE (recuperer des offres pour TOI)
+------------------------------------------------------------------------
+Test a blanc (n'ecrit RIEN dans Notion, juste pour verifier) :
+
+    python main.py --dry-run
+
+Vrai scrape (recupere les offres, les score, les met dans TON Notion,
+et t'envoie un mail resume) :
+
+    python main.py
+
+Un seul site a la fois (pour tester) :
+
+    python main.py --source wttj
+    python main.py --source francetravail
+    python main.py --source hellowork
+
+Ce que fait main.py :
+  - va chercher les offres sur France Travail, WTTJ, HelloWork, Apec,
+    RegionsJob...
+  - enleve les doublons
+  - donne une note a chaque offre selon TON profil (profil.md) via Gemini
+  - garde celles au-dessus du seuil (reglable : SCORE_THRESHOLD dans .env)
+  - les insere dans TA base Notion
+  - t'envoie un resume par email
+
+------------------------------------------------------------------------
+5) VOIR / TRIER TES OFFRES
+------------------------------------------------------------------------
+- Dans Notion : ta database se remplit (statut "A postuler", entreprise,
+  poste, lien, note...). Tu changes le statut a la main quand tu postules
+  ("Postulee"), quand tu as un entretien, un refus, etc.
+- Tableau de bord local (compteurs en direct) :
+
+    .venv\Scripts\python scripts\counter_server.py
+
+  puis ouvre  http://localhost:8765  dans ton navigateur.
+
+------------------------------------------------------------------------
+6) ADAPTER A TON PROFIL
+------------------------------------------------------------------------
+Tout se regle dans profil.md (domaine vise, villes, type de contrat,
+mots-cles a exclure...) et dans .env (seuil de score, sources actives,
+region...). Plus profil.md est precis, meilleur est le scoring.
+
+------------------------------------------------------------------------
+NOTES WINDOWS
+------------------------------------------------------------------------
+- Le coeur (scrape + scoring + Notion + dashboard) marche tel quel sous
+  Windows.
+- Les parties "candidature automatique" et "generation de lettres PDF"
+  ont ete ecrites pour Mac (chemins de navigateur / polices) : elles
+  peuvent demander de petits ajustements sous Windows. Claude Code
+  t'aidera a les adapter si tu veux t'en servir.
+- Ne partage JAMAIS ton fichier .env (il contient tes cles secretes).
+
+Bon courage dans ta recherche !
+========================================================================

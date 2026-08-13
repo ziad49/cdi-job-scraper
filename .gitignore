@@ -1,0 +1,121 @@
+# ============================================================
+# Secrets & configuration locale
+# ============================================================
+.env
+.env.local
+.env.*.local
+APIs/
+*.pem
+*.key
+service-account*.json
+credentials*.json
+
+# Profil candidat (committer uniquement profil.example.md)
+profil.md
+# Tout le dossier infos/ est perso (CV, plaquette, présentations école, etc.)
+infos/
+LDM_*.pdf
+CV_*.pdf
+candidatures/
+
+# ============================================================
+# Runtime / état des candidatures
+# ============================================================
+.apply-state/
+.apply-locks/
+.playwright/
+.playwright-cli/
+.playwright-cli-*/
+.chromium-notion-setup/
+.chromium-*/
+.auth/
+.venv/
+CV/
+infos/
+Plaquette*.pdf
+logs/
+dashboard_data.json
+geo_cache.json
+# Archives de candidatures envoyées (perso)
+applied/
+CONFIRMED/
+candidatures/
+# Bases SQLite runtime (submissions, offer cache, ledger…)
+*.db
+*.sqlite
+*.sqlite3
+*.db-wal
+*.db-shm
+# Sauvegardes / scratch de dev
+.backup-*/
+.tmp/
+
+# Sessions browser (cookies, auth)
+spotter/auth/
+spotter/profiles/
+
+# ============================================================
+# Cache Python / outils
+# ============================================================
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+.tox/
+*.egg-info/
+build/
+dist/
+
+# ============================================================
+# Éditeurs / OS
+# ============================================================
+.vscode/
+.idea/
+*.swp
+*~
+.DS_Store
+Thumbs.db
+
+# ============================================================
+# Claude Code — paramètres locaux (peuvent contenir des paths perso)
+# ============================================================
+.claude/settings.local.json
+# Junction (Windows) — recréée par setup_agent_env.ps1
+.claude/skills/
+
+# --- Runtime supplémentaire (ajouté pour le partage) ---
+.apply_shots/
+.shot.png
+dashboard_data.json
+.last_scan.txt
+.hw_new_ids.json
+*.log
+
+
+# Artefacts temporaires / diagnostics locaux
+.before_scrape_ids.json
+.duration.json
+.filter_bac45.json
+.final_match.json
+.ft_attempt.json
+.ft_checked.json
+.ft_direct.json
+.ft_errcount.json
+.new_offers.json
+.niveau_checked.json
+.present.json
+.priority.json
+
+_archive_result.txt
+_restore2.txt
+_restore_result.txt
+apply_log.txt
+ft_log.txt
+manuel_list.txt
+
+# Documents personnels
+lettre de motivation altern.docx
