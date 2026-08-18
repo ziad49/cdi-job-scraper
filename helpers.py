@@ -24,6 +24,7 @@ load_dotenv()
 from services.apply_locks import agent_sandbox, release_offer_lock
 
 _APPLIED_STATUSES = {"Postulée", "En attente", "Entretien", "Refusée", "Acceptée"}
+PROJECT_ROOT = Path(__file__).resolve().parent
 
 
 def get_playwright_sandbox(agent: str | None = None) -> str:
@@ -86,6 +87,61 @@ def get_ldm_json(agent: str | None = None) -> str:
         return json.dumps(f.read(), ensure_ascii=True)
 
 
+def _normalized_filename_stem(value: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "", value.casefold())
+
+
+def cleanup_stale_cv_copies(
+    sandbox: str | Path,
+    configured_cv: str | Path | None,
+    candidate_full_name: str = "",
+) -> list[Path]:
+    """Remove only obsolete CV PDFs from a Playwright runtime sandbox.
+
+    LDMs, plaquettes and unrelated PDF documents are preserved. The configured
+    source is never a deletion target because only direct children of a
+    validated ``.playwright-cli-*`` directory under PROJECT_ROOT are scanned.
+    """
+    sandbox_path = Path(sandbox).resolve()
+    project_root = PROJECT_ROOT.resolve()
+    if project_root not in sandbox_path.parents:
+        raise ValueError(f"Sandbox hors workspace refusé: {sandbox_path}")
+    if not (
+        sandbox_path.name == ".playwright-cli"
+        or sandbox_path.name.startswith(".playwright-cli-")
+    ):
+        raise ValueError(f"Répertoire runtime Playwright invalide: {sandbox_path}")
+    if not sandbox_path.exists():
+        return []
+
+    configured_path = Path(configured_cv).resolve() if configured_cv else None
+    configured_name = configured_path.name.casefold() if configured_path else ""
+    source_exists = bool(configured_path and configured_path.is_file())
+    candidate_stem = _normalized_filename_stem(candidate_full_name)
+    removed = []
+
+    for pdf_path in sandbox_path.glob("*.pdf"):
+        name_lower = pdf_path.name.casefold()
+        stem_normalized = _normalized_filename_stem(pdf_path.stem)
+        looks_like_cv = bool(
+            re.search(r"(^|[^a-z])cv([^a-z]|$)", name_lower)
+            or (candidate_stem and stem_normalized == candidate_stem)
+        )
+        if not looks_like_cv:
+            continue
+        is_current_name = name_lower == configured_name
+        if is_current_name and source_exists:
+            continue
+        # Defensive identity check even though configured_cv is outside the
+        # sandbox in normal operation.
+        if configured_path and pdf_path.resolve() == configured_path:
+            continue
+        pdf_path.unlink()
+        removed.append(pdf_path)
+        print(f"[CLEAN] Ancien CV supprimé : {pdf_path.name}", file=sys.stderr)
+    return removed
+
+
 def copy_files_to_sandbox(entreprise: str, agent: str | None = None) -> None:
     """Copie CV, LDM et Plaquette dans le sandbox playwright-cli de l'agent.
 
@@ -102,6 +158,12 @@ def copy_files_to_sandbox(entreprise: str, agent: str | None = None) -> None:
     cv_src = config.CANDIDATE_CV_PATH
     plaquette_src = config.CANDIDATE_PLAQUETTE_PATH
     lettres_dir = config.CANDIDATE_LETTRES_DIR
+
+    cleanup_stale_cv_copies(
+        sandbox,
+        cv_src,
+        config.CANDIDATE_FULL_NAME or "",
+    )
 
     safe_entreprise = re.sub(r"[^\w\s-]", "", entreprise).strip().replace(" ", "_")
     ldm_filename = f"LDM_{config.CANDIDATE_FILENAME_SLUG}.pdf"

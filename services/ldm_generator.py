@@ -22,7 +22,7 @@ import config
 log = logging.getLogger("ldm_generator")
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
-# Nom de fichier dérivé du candidat (ex. LDM_Hatim_El_Idrissi.pdf).
+# Nom de fichier dérivé de config.CANDIDATE_FULL_NAME.
 _LDM_FILENAME = "LDM_" + (config.CANDIDATE_FULL_NAME or "Candidat").replace(" ", "_") + ".pdf"
 OUTPUT_PATH = PROJECT_ROOT / _LDM_FILENAME
 # Dossier où sont rangées les LDM générées (config via CANDIDATE_LETTRES_DIR).
@@ -90,7 +90,7 @@ Tu dois rédiger UNIQUEMENT le corps de la lettre, en français professionnel, p
 {{CANDIDATE_PROFILE}}
 
 Objectif :
-- cibler les postes Développeur Front-End en priorité, puis Full Stack et Back-End ;
+- respecter exactement le projet professionnel décrit dans le profil courant ;
 - valoriser les expériences et compétences réelles du candidat ;
 - adapter la lettre aux technologies, missions et contexte de l'offre ;
 - ne jamais inventer de compétences, d'expériences ou de résultats.
@@ -102,16 +102,10 @@ Structure recommandée :
 4. Projection dans le poste et motivation à rejoindre l'équipe.
 5. Disponibilité pour un échange.
 
-À mettre en avant quand pertinent :
-- développement Front-End, Full Stack et Back-End ;
-- JavaScript, HTML, CSS, Sass, JSP ;
-- React, Angular, Bootstrap, Boosted, Tailwind ;
-- Java / Java EE ;
-- PHP / Laravel ;
-- SQL, MySQL, PostgreSQL ;
-- Git ;
-- expérience de modernisation d'une application d'entreprise chez Orange Innovation ;
-- expérience de développement web et logiciel sur plusieurs projets professionnels.
+SOURCE DE VÉRITÉ :
+- toutes les technologies, formations et expériences doivent provenir du profil injecté ci-dessus ;
+- sélectionner uniquement les éléments du profil pertinents pour l'offre ;
+- ne donner la priorité à aucune technologie ou expérience si le profil courant ne la mentionne pas.
 
 INTERDICTIONS :
 - ne jamais mentionner un scraper, bot ou outil d'automatisation de candidatures ;
@@ -246,31 +240,88 @@ Rappel : MAXIMUM 1800 caractères, 4-5 paragraphes, personnalisé à cette offre
 #  TEMPLATE FALLBACK — used when no description or Gemini fails
 # ══════════════════════════════════════════════════════════════════════
 
+
+def _profile_section(profile: str, title: str) -> list[str]:
+    """Return the lines below a level-2 Markdown heading."""
+    lines = profile.splitlines()
+    wanted = title.casefold()
+    inside = False
+    result = []
+    for line in lines:
+        if line.startswith("## "):
+            if inside:
+                break
+            inside = line[3:].strip().casefold() == wanted
+            continue
+        if inside:
+            result.append(line.rstrip())
+    return result
+
+
+def _plain_profile_line(line: str) -> str:
+    line = re.sub(r"^#{1,6}\s*", "", line.strip())
+    line = re.sub(r"^[-*]\s*", "", line)
+    line = line.replace("**", "").replace("`", "")
+    return line.strip().strip("*").strip()
+
+
+def _fallback_profile_facts(profile: str) -> tuple[str, str, str]:
+    """Extract current objective, recent experience and skills for the fallback."""
+    objective_lines = [
+        _plain_profile_line(line)
+        for line in _profile_section(profile, "Objectif")
+        if _plain_profile_line(line)
+    ]
+    objective = " ".join(objective_lines)[:500]
+
+    experience_lines = _profile_section(profile, "Expériences professionnelles")
+    experience = []
+    for line in experience_lines:
+        clean = _plain_profile_line(line)
+        if not clean or re.match(
+            r"^(?:janvier|février|mars|avril|mai|juin|juillet|août|septembre|octobre|novembre|décembre)\s+\d{4}",
+            clean,
+            flags=re.IGNORECASE,
+        ):
+            continue
+        experience.append(clean)
+        if len(experience) == 3:
+            break
+
+    expertise_lines = _profile_section(profile, "Expertises actuelles")
+    skills = []
+    for line in expertise_lines:
+        clean = _plain_profile_line(line)
+        if not clean or line.lstrip().startswith("###"):
+            continue
+        skills.extend(part.strip() for part in clean.split(",") if part.strip())
+        if len(skills) >= 12:
+            break
+
+    return objective, ". ".join(experience), ", ".join(skills[:12])
+
+
 def _build_template_body(entreprise: str, poste: str) -> str:
     poste_clean = _clean_poste_title(poste)
     anon = _is_anonymous_company(entreprise)
     target = "votre entreprise" if anon else entreprise
+    objective, experience, skills = _fallback_profile_facts(_load_profile_text())
 
     paragraphs = [
         (
             f"Le poste de {poste_clean} a particulièrement retenu mon attention, "
-            f"car il correspond directement à mon projet professionnel dans le développement logiciel, "
-            f"avec une forte appétence pour le front-end et les environnements full stack."
+            f"car il correspond directement à mon projet professionnel."
         ),
 
-        (
-            f"Actuellement en dernière année d'école d'ingénieur et en stage de fin d'études chez Orange Innovation, "
-            f"je participe à la modernisation d'une application d'entreprise complexe. "
-            f"J'interviens notamment sur la refonte d'interfaces web en HTML, CSS, Sass, JavaScript et JSP, "
-            f"l'intégration du framework Boosted ainsi que sur certaines évolutions backend en Java."
-        ),
+        objective or "Mon parcours et mon projet professionnel sont détaillés dans mon profil candidat à jour.",
 
         (
-            f"Mes précédentes expériences m'ont également permis de développer des applications web avec PHP, Laravel, "
-            f"MySQL, Bootstrap et Tailwind, et de travailler sur des problématiques de conception, d'intégration, "
-            f"de bases de données et d'expérience utilisateur. Cette polyvalence me permet d'aborder aussi bien "
-            f"des missions front-end que full stack ou back-end."
+            f"Mon expérience récente comprend notamment : {experience}."
+            if experience else
+            "Mes expériences récentes m'ont permis de contribuer à des projets logiciels concrets en équipe."
         ),
+
+        (f"Mes compétences techniques actuelles incluent notamment {skills}." if skills else ""),
 
         (
             f"Je souhaite aujourd'hui rejoindre {target} en CDI afin de contribuer à des projets techniques concrets, "
@@ -283,7 +334,7 @@ def _build_template_body(entreprise: str, poste: str) -> str:
         ),
     ]
 
-    return "\n\n".join(paragraphs)
+    return "\n\n".join(paragraph for paragraph in paragraphs if paragraph)
 
 
 # ══════════════════════════════════════════════════════════════════════

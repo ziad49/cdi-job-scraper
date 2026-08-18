@@ -32,16 +32,97 @@ def test_result_cap_is_balanced_across_queries_and_pages():
     ]
 
 
-def test_senior_lead_expert_titles_are_not_hard_rejected():
+def test_senior_and_lead_title_filter_variants():
+    rejected = (
+        "Senior Backend Engineer",
+        "Développeur sénior Java",
+        "Lead Frontend Developer H/F",
+        "Tech Lead Java",
+        "Technical Lead",
+        "Senior/Lead Developer",
+        "Senior & Lead Engineer",
+    )
+    for title in rejected:
+        assert main._has_senior_or_lead_title(_offer(title=title)), title
+
+
+def test_senior_and_lead_filter_uses_title_only():
     for title in (
-        "Développeur Senior Java",
-        "Lead Developer TypeScript",
+        "Développeur Backend",
+        "Software Engineer",
         "Expert développement Python",
+        "Principal Software Engineer",
+        "Staff Engineer",
     ):
-        offer = _offer(title=title)
-        assert gemini_scorer._title_is_ia(offer)
-        score, _, _ = gemini_scorer._heuristic_score(offer)
-        assert score >= 55
+        assert not main._has_senior_or_lead_title(_offer(title=title)), title
+
+    offer = _offer(title="Développeur Java")
+    offer.description = "Développement Java et travail avec un Tech Lead expérimenté."
+    assert not main._has_senior_or_lead_title(offer)
+
+
+def test_senior_lead_cannot_bypass_central_filter_through_another_source(
+    monkeypatch
+):
+    offers_by_source = {
+        "France Travail": [_offer("Senior Backend Engineer", "france_travail")],
+        "Apec": [_offer("Développeur sénior Java", "apec")],
+        "HelloWork": [_offer("Lead Frontend Developer H/F", "hellowork")],
+        "Welcome to the Jungle": [_offer("Tech Lead Java", "wttj")],
+    }
+    accepted = _offer(
+        "Développeur Backend",
+        "france_travail",
+        url="https://example.test/accepted",
+    )
+    accepted.description = "Travail avec un Tech Lead. " * 10
+    offers_by_source["France Travail"].append(accepted)
+
+    monkeypatch.setattr(
+        main,
+        "SCRAPERS",
+        [
+            (name, lambda offers=offers: offers)
+            for name, offers in offers_by_source.items()
+        ],
+    )
+    monkeypatch.setattr(main, "DISABLED_SOURCES", {})
+    monkeypatch.setattr(main, "filter_offers_by_geo", lambda offers: offers)
+
+    scoring_received = []
+
+    def fake_score(offers, diagnostics=None):
+        scoring_received.extend(offers)
+        for offer in offers:
+            offer.scoring_method = "gemini"
+            offer.scoring_status = "accepted"
+            offer.pertinent = True
+        diagnostics["sent_to_scoring_ids"] = {id(offer) for offer in offers}
+        diagnostics["scored_by_gemini_ids"] = {id(offer) for offer in offers}
+        diagnostics["scoring_accepted_ids"] = {id(offer) for offer in offers}
+        diagnostics["pertinent_ids"] = {id(offer) for offer in offers}
+        return offers
+
+    notion_received = []
+
+    def fake_filter_new(offers, urls, combos, diagnostics=None):
+        notion_received.extend(offers)
+        return offers
+
+    monkeypatch.setattr(main.gemini_scorer, "score_offers", fake_score)
+    monkeypatch.setattr(main.gemini_scorer, "audit_duplicates", lambda offers: offers)
+    monkeypatch.setattr(main.notion_client, "query_existing_offers", lambda: (set(), set()))
+    monkeypatch.setattr(main.notion_client, "filter_new_offers", fake_filter_new)
+    monkeypatch.setattr(main.email_sender, "send_digest", lambda *args, **kwargs: None)
+
+    result = main.run(scan_full=True)
+
+    assert scoring_received == [accepted]
+    assert notion_received == [accepted]
+    for source in offers_by_source:
+        assert result["sources"][source]["filter_reasons"].get(
+            "senior_or_lead_title", 0
+        ) == 1
 
 
 def test_france_travail_uses_cdi_department_and_page(monkeypatch):
@@ -65,6 +146,110 @@ def test_france_travail_uses_cdi_department_and_page(monkeypatch):
     assert ("departement", "92") in captured["params"]
     assert ("range", "30-59") in captured["params"]
     assert not any(key == "natureContrat" for key, _ in captured["params"])
+
+
+def test_france_travail_accepts_http_206_and_parses_results(monkeypatch):
+    expected = {"id": "206-offer", "typeContrat": "CDI"}
+
+    class Response:
+        status_code = 206
+        headers = {
+            "Content-Range": "offres 30-30/31",
+            "Accept-Ranges": "offres",
+        }
+        text = '{"resultats": [{"id": "206-offer"}]}'
+
+        def json(self):
+            return {"resultats": [expected]}
+
+    monkeypatch.setattr(france_travail.requests, "get", lambda *args, **kwargs: Response())
+    results = france_travail._search_offers(
+        "token", "ingénieur développement", start=30, page_size=30
+    )
+
+    assert results == [expected]
+
+
+def test_france_travail_still_rejects_real_http_errors(monkeypatch):
+    class Response:
+        status_code = 429
+        headers = {}
+        text = "rate limit"
+
+    monkeypatch.setattr(france_travail.requests, "get", lambda *args, **kwargs: Response())
+    try:
+        france_travail._search_offers("token", "développeur")
+    except RuntimeError as exc:
+        assert "HTTP 429" in str(exc)
+    else:
+        raise AssertionError("HTTP 429 devait rester bloquant")
+
+
+def test_france_travail_diagnostic_reuses_oauth_and_reports_stages(
+    monkeypatch, capsys
+):
+    offers = [
+        _offer(source="france_travail", url="https://example.test/ft-1"),
+        _offer(source="france_travail", url="https://example.test/ft-1"),
+        _offer(
+            source="france_travail",
+            contract="CDD",
+            url="https://example.test/ft-cdd",
+        ),
+        _offer(source="france_travail", url="https://example.test/ft-2"),
+    ]
+    offers[-1].ville = "Lyon - 69"
+    captured = {}
+
+    monkeypatch.setattr(france_travail.config, "FRANCE_TRAVAIL_CLIENT_ID", "client-test")
+    monkeypatch.setattr(
+        france_travail.config, "FRANCE_TRAVAIL_CLIENT_SECRET", "secret-test"
+    )
+    monkeypatch.setattr(france_travail, "_get_access_token", lambda: "token-test")
+
+    def fake_scrape(*, access_token=None):
+        captured["access_token"] = access_token
+        return offers
+
+    monkeypatch.setattr(france_travail, "scrape", fake_scrape)
+    stats = france_travail.diagnose()
+
+    assert captured["access_token"] == "token-test"
+    assert stats == {
+        "raw": 4,
+        "cdi": 3,
+        "non_cdi": 1,
+        "after_dedup": 2,
+        "after_geo": 1,
+    }
+    output = capsys.readouterr().out
+    assert "Authentification OAuth : OK" in output
+    assert "client-test" not in output
+    assert "secret-test" not in output
+
+
+def test_france_travail_diagnostic_redacts_oauth_credentials(monkeypatch, capsys):
+    monkeypatch.setattr(france_travail.config, "FRANCE_TRAVAIL_CLIENT_ID", "client-test")
+    monkeypatch.setattr(
+        france_travail.config, "FRANCE_TRAVAIL_CLIENT_SECRET", "secret-test"
+    )
+
+    def fail_auth():
+        raise RuntimeError("invalid client-test / secret-test")
+
+    monkeypatch.setattr(france_travail, "_get_access_token", fail_auth)
+    try:
+        france_travail.diagnose()
+    except RuntimeError:
+        pass
+    else:
+        raise AssertionError("diagnose() devait signaler l'échec OAuth")
+
+    output = capsys.readouterr().out
+    assert "Authentification OAuth : ERREUR" in output
+    assert "client-test" not in output
+    assert "secret-test" not in output
+    assert "<masqué>" in output
 
 
 def test_apec_uses_cdi_and_pagination(monkeypatch):
@@ -152,8 +337,16 @@ def test_run_reports_each_stage_per_source(monkeypatch):
     monkeypatch.setattr(main, "filter_offers_by_geo", lambda offers: offers)
 
     def fake_score(offers, diagnostics=None):
+        a.scoring_method = "gemini"
+        a.scoring_status = "accepted"
+        a.pertinent = True
+        b.scoring_method = "gemini"
+        b.scoring_status = "rejected"
+        b.pertinent = False
         diagnostics["sent_to_scoring_ids"] = {id(o) for o in offers}
+        diagnostics["scored_by_gemini_ids"] = {id(a), id(b)}
         diagnostics["scoring_rejected_ids"] = {id(b)}
+        diagnostics["scoring_accepted_ids"] = {id(a)}
         diagnostics["pertinent_ids"] = {id(a)}
         return [a]
 

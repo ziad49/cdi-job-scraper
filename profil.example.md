@@ -8,7 +8,7 @@
 
 ## Identité
 - **Nom** : {{PRÉNOM NOM}}
-- **Titre** : {{Ex. : Étudiant Ingénieur Informatique — Majeure XYZ / Master 2 Data / etc.}}
+- **Titre** : {{Ex. : Élève ingénieur en dernière année — Génie logiciel}}
 - **Localisation** : {{Ville principale}} / {{Ville école si différente}}
 - **Email** : {{prenom.nom@example.com}}
 - **Téléphone** : {{+33 6 XX XX XX XX}}
@@ -18,10 +18,9 @@
 - **GitHub** : {{URL ou vide}}
 
 ## Recherche
-- **Type** : {{Alternance 2026/2027 — contrat d'apprentissage / professionnalisation}}
-- **Domaine** : {{IA & Data / Cybersécurité / Dev Web / etc.}}
-- **Rythme souhaité** : {{Ex. : 3 semaines entreprise / 1 semaine école}}
-- **Durée** : {{12 mois / 24 mois}}
+- **Type** : {{CDI à temps plein}}
+- **Postes recherchés** : {{Développement logiciel / backend / frontend / full-stack / etc.}}
+- **Domaine** : {{Développement logiciel / Cybersécurité / Data / etc.}}
 - **Disponibilité** : {{Date de début souhaitée}}
 - **Mobilité** : {{Île-de-France / France entière / international}}
 

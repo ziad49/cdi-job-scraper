@@ -8,7 +8,12 @@ Strategy: fill plain inputs + use native setter for selects + force submit.
 import json
 
 
-def build_js(url: str, profile: dict, cv_path: str, ldm_path: str = "") -> str:
+def build_js(url: str, profile: dict, cv_path: str, ldm_text: str = "") -> str:
+    motivation_fill = ""
+    if ldm_text:
+        motivation_fill = (
+            f'try {{ await page.fill("textarea", {json.dumps(ldm_text[:1500])}); }} catch(e) {{}} '
+        )
     return (
         'async page => { '
         f'await page.goto({json.dumps(url)}, {{waitUntil:"domcontentloaded", timeout:30000}}); '
@@ -21,8 +26,8 @@ def build_js(url: str, profile: dict, cv_path: str, ldm_path: str = "") -> str:
         f'try {{ await page.fill("input[placeholder*=\\"06 12 34\\"]", {json.dumps(profile["phone"])}); }} catch(e) {{}} '
         # LinkedIn
         f'try {{ await page.fill("input[type=url]", {json.dumps(profile.get("linkedin", ""))}); }} catch(e) {{}} '
-        # Textarea (message/motivation)
-        f'try {{ const ldm = `Étudiant Votre École 5e année IA, alternance 2026-2027. Fondateur VotreProjet (SaaS B2G RAG/Mistral/pgvector), Votre Micro-Entreprise (n8n/OCR). Stack Python/PyTorch/LLM/RAG. CPGE MPSI/MP + Erasmus Riga + Santiago. Match parfait avec votre offre.`; await page.fill("textarea", ldm); }} catch(e) {{}} '
+        # Textarea (message/motivation) comes from the current generated LDM.
+        f'{motivation_fill}'
         # CV upload
         f'try {{ await page.setInputFiles("input[type=file]:first-of-type", {json.dumps(cv_path)}); }} catch(e) {{}} '
         'await page.waitForTimeout(3000); '

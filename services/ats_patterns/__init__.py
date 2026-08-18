@@ -10,22 +10,28 @@ import json
 import subprocess
 import os
 
+import config
+
 from .detector import detect, classify
 
 PW = r"playwright-cli"
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 DEFAULT_PROFILE = {
-    "firstname": "Prénom",
-    "lastname": "Nom",
-    "email": "you@example.com",
-    "phone": "+33600000000",
-    "linkedin": "https://www.linkedin.com/in/your-handle/",
+    "firstname": config.CANDIDATE_FIRST_NAME or "",
+    "lastname": config.CANDIDATE_LAST_NAME or "",
+    "email": config.CANDIDATE_EMAIL or "",
+    "phone": config.CANDIDATE_PHONE or "",
+    "linkedin": config.CANDIDATE_LINKEDIN_URL or "",
 }
 
-CV_VISUAL = os.path.join(ROOT, ".playwright-cli-claude", "CV_Candidat.pdf")
-CV_ATS = os.path.join(ROOT, ".playwright-cli-claude", "CV_Candidat_ATS.pdf")
-LDM_PATH = os.path.join(ROOT, ".playwright-cli-claude", "LDM_Candidat.pdf")
+CV_VISUAL = config.CANDIDATE_CV_PATH or ""
+CV_ATS = config.CANDIDATE_CV_PATH or ""
+LDM_PATH = os.path.join(
+    ROOT,
+    ".playwright-cli-claude",
+    f"LDM_{config.CANDIDATE_FILENAME_SLUG}.pdf",
+)
 LDM_TEXT = ""
 ldm_txt_path = os.path.join(ROOT, ".playwright-cli-claude", "ldm_text.txt")
 if os.path.exists(ldm_txt_path):
@@ -104,7 +110,7 @@ def apply_to_ats(url: str, session: str = "claude-wttj", cv_path: str | None = N
         return {**result, **res}
     elif ats == "taleez":
         from . import taleez
-        js = taleez.build_js(url, DEFAULT_PROFILE, cv, LDM_PATH if os.path.exists(LDM_PATH) else "")
+        js = taleez.build_js(url, DEFAULT_PROFILE, cv, LDM_TEXT)
         res = _run_pattern_js(js, session)
         return {**result, **res}
     elif ats == "softy_pro":

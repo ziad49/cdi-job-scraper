@@ -40,8 +40,13 @@ import re
 from pathlib import Path
 from typing import Iterable
 
+import config
+
 ROOT = Path(__file__).resolve().parent.parent
 AUTH_DIR = ROOT / "spotter" / "auth"
+_FULL_NAME_MARKER = config.CANDIDATE_FULL_NAME or "Mon profil"
+_FIRST_NAME_MARKER = config.CANDIDATE_FIRST_NAME or _FULL_NAME_MARKER
+_EMAIL_MARKER = (config.CANDIDATE_EMAIL or "Mon compte").split("@", 1)[0]
 
 
 # ─── Catalogue des sites ─────────────────────────────────────────────────────
@@ -55,13 +60,13 @@ KNOWN_SITES: dict[str, dict] = {
     "wttj": {
         "login_url":    "https://www.welcometothejungle.com/fr/users/login",
         "check_url":    "https://www.welcometothejungle.com/fr/me",
-        "check_marker": "Prénom Nom",
+        "check_marker": _FULL_NAME_MARKER,
         "domain":       "welcometothejungle.com",
     },
     "hellowork": {
         "login_url":    "https://www.hellowork.com/fr-fr/candidat/connexion.html",
         "check_url":    "https://www.hellowork.com/fr-fr/candidat/mon-compte/",
-        "check_marker": "you",
+        "check_marker": _EMAIL_MARKER,
         "domain":       "hellowork.com",
     },
     "apec": {
@@ -76,67 +81,67 @@ KNOWN_SITES: dict[str, dict] = {
     "indeed": {
         "login_url":    "https://secure.indeed.com/account/login",
         "check_url":    "https://myjobs.indeed.com/",
-        "check_marker": "you",
+        "check_marker": _EMAIL_MARKER,
         "domain":       "indeed.com",
     },
     "linkedin": {
         "login_url":    "https://www.linkedin.com/login",
         "check_url":    "https://www.linkedin.com/feed/",
-        "check_marker": "Prénom Nom",
+        "check_marker": _FULL_NAME_MARKER,
         "domain":       "linkedin.com",
     },
     "smartrecruiters": {
         "login_url":    "https://www.smartrecruiters.com/",
         "check_url":    "https://www.smartrecruiters.com/account",
-        "check_marker": "you",
+        "check_marker": _EMAIL_MARKER,
         "domain":       "smartrecruiters.com",
     },
     "workday-thales": {
         "login_url":    "https://thales.wd3.myworkdayjobs.com/Careers",
         "check_url":    "https://thales.wd3.myworkdayjobs.com/en-US/Careers/userHome",
-        "check_marker": "Prénom",
+        "check_marker": _FIRST_NAME_MARKER,
         "domain":       "thales.wd3.myworkdayjobs.com",
     },
     "successfactors": {
         "login_url":    "https://career5.successfactors.eu/",
         "check_url":    "https://career5.successfactors.eu/",
-        "check_marker": "Prénom Nom",
+        "check_marker": _FULL_NAME_MARKER,
         "domain":       "successfactors.eu",
     },
     "softy": {
         "login_url":    "https://app.softy.pro/login",
         "check_url":    "https://app.softy.pro/",
-        "check_marker": "you",
+        "check_marker": _EMAIL_MARKER,
         "domain":       "softy.pro",
     },
     "talentsoft": {
         "login_url":    "https://you.talent-soft.com/connect.aspx",
         "check_url":    "https://you.talent-soft.com/",
-        "check_marker": "Prénom Nom",
+        "check_marker": _FULL_NAME_MARKER,
         "domain":       "talent-soft.com",
     },
     "lever": {
         "login_url":    "https://hire.lever.co/",
         "check_url":    "https://jobs.lever.co/",
-        "check_marker": "Prénom Nom",
+        "check_marker": _FULL_NAME_MARKER,
         "domain":       "lever.co",
     },
     "lumesse": {
         "login_url":    "https://career.lumesse.com/",
         "check_url":    "https://career.lumesse.com/",
-        "check_marker": "Prénom Nom",
+        "check_marker": _FULL_NAME_MARKER,
         "domain":       "recruitmentplatform.com",
     },
     "icims": {
         "login_url":    "https://careers-portal.icims.com/sign_in",
         "check_url":    "https://careers-portal.icims.com/",
-        "check_marker": "Prénom Nom",
+        "check_marker": _FULL_NAME_MARKER,
         "domain":       "icims.com",
     },
     "adequasys": {
         "login_url":    "https://adequasys.com/",
         "check_url":    "https://adequasys.com/",
-        "check_marker": "Prénom Nom",
+        "check_marker": _FULL_NAME_MARKER,
         "domain":       "adequasys.com",
     },
 }

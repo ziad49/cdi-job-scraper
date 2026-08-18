@@ -34,7 +34,7 @@ def dur(t):
 
 def niv(t):
     low = t.lower().replace(" ", "")
-    # Bac+5 confirmé (Hatim cherche un Bac+5)
+    # Niveau Bac+5 confirmé par les critères propres à ce script historique.
     bac5 = any(k in low for k in ["bac+5", "bac5", "master2", "mastere2", "m2", "niveau7",
                                   "ingenieur", "ingénieur", "bac+4/5", "bac+3/5", "bac+2/5",
                                   "bac+3àbac+5", "bac+4àbac+5", "diplomedingenieur"])

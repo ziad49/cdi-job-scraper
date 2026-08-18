@@ -6,9 +6,8 @@ Pourquoi : fpdf2 avec la police de base "Helvetica" ne gère pas l'Unicode, ce
 qui obligeait à retirer accents/apostrophes (lettre française dégradée). On
 charge ici une police TTF Unicode du système (Arial) via add_font(uni=True).
 
-Le CORPS de la lettre est construit à partir de profil.md (identité + parcours
-QHSE) — voir la section "Modèle de lettre de motivation" de profil.md pour la
-structure. Le texte passé en --body est inséré tel quel (UTF-8, accents OK).
+Le CORPS de la lettre provient du profil candidat courant et du texte passé en
+--body. Aucune expérience ou compétence candidat n'est codée en dur ici.
 
 Usage :
     .venv/bin/python scripts/make_ldm.py --entreprise "Amazon" \

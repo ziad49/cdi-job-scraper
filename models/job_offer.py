@@ -21,6 +21,10 @@ class JobOffer:
     resume_gemini: Optional[str] = None
     raison_score: Optional[str] = None
     pertinent: Optional[bool] = None
+    # Provenance and eligibility are separate from the numeric diagnostic score.
+    # Only successful LLM scoring may set an offer to "accepted".
+    scoring_method: Optional[str] = None
+    scoring_status: Optional[str] = None  # accepted | rejected | unscored
 
     def dedup_key_url(self) -> str:
         return self.url.strip().rstrip("/").lower()

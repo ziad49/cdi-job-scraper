@@ -1,7 +1,6 @@
 import json
 import os
 import re
-import time
 from datetime import datetime, timezone
 
 from google import genai
@@ -15,29 +14,34 @@ from utils.string_utils import normalize_text
 log = get_logger(__name__)
 
 _profil_cache = None
+_profil_cache_key = None
 
 
 def _load_profil() -> str:
     """Load candidate profile from profil.md for use in scoring prompts."""
-    global _profil_cache
-    if _profil_cache is not None:
-        return _profil_cache
+    global _profil_cache, _profil_cache_key
 
     candidates = [
+        config.CANDIDATE_PROFILE_PATH,
         os.path.join(os.path.dirname(os.path.dirname(__file__)), "profil.md"),
         os.path.join(os.getcwd(), "profil.md"),
         "profil.md",
     ]
 
-    for path in candidates:
+    for path in dict.fromkeys(path for path in candidates if path):
         if os.path.exists(path):
+            cache_key = (os.path.abspath(path), os.path.getmtime(path))
+            if _profil_cache is not None and _profil_cache_key == cache_key:
+                return _profil_cache
             with open(path, "r", encoding="utf-8") as f:
                 _profil_cache = f.read()
+            _profil_cache_key = cache_key
             log.info(f"Profil chargé depuis: {path}")
             return _profil_cache
 
     log.warning("profil.md introuvable — scoring avec profil par défaut")
     _profil_cache = ""
+    _profil_cache_key = None
     return _profil_cache
 
 # Schools/training centers that post offers for their partner companies only.
@@ -170,14 +174,14 @@ def _build_batch_system_prompt() -> str:
 PROFIL CANDIDAT (CV COMPLET) :
 {profil}
 
-ÉVALUE CHAQUE offre et retourne UNIQUEMENT un tableau JSON valide (pas de markdown, pas de ```) :
+ÉVALUE CHAQUE offre et retourne exactement un résultat par offre, avec le même identifiant.
+La réponse doit respecter le schéma JSON imposé par l'API :
 [
   {{
     "id": <index de l'offre>,
     "score": <0-100>,
-    "resume": "<résumé de l'offre en 2-3 phrases>",
-    "raison_score": "<pourquoi ce score en 1 phrase>",
-    "pertinent": <true/false>
+    "decision": <true si le score atteint le seuil, sinon false>,
+    "justification": "<justification courte en une phrase>"
   }},
   ...
 ]
@@ -206,8 +210,11 @@ RETOURNE UNIQUEMENT un JSON listant les groupes d'IDs qui sont des doublons :
 Si aucun doublon n'est trouvé, retourne {"duplicate_groups": []}.
 """
 
-BATCH_SIZE = 5
-MAX_RETRIES = 3
+BATCH_SIZE = 15
+# A malformed batch is retried exactly once before being split. Splits never
+# go below two offers, so the discovery pipeline cannot degenerate into one
+# Gemini request per offer.
+MIN_GEMINI_BATCH_SIZE = 2
 
 _model_cache = None
 
@@ -464,6 +471,15 @@ _anthropic_client_cache = None
 # prochaines offres (évite N retries inutiles avec backoff exponentiel).
 _gemini_dead_for_session = False
 _anthropic_dead_for_session = False
+_gemini_unavailable_reason = None
+
+
+class GeminiBatchValidationError(ValueError):
+    """A Gemini response is invalid, partial, duplicated or truncated."""
+
+
+class GeminiQuotaError(RuntimeError):
+    """Gemini quota is exhausted for the remainder of the current run."""
 
 
 def _init_anthropic_client():
@@ -561,49 +577,87 @@ def _clean_json_text(text: str) -> str:
     return text.strip()
 
 
-def _call_gemini_with_retry(model, prompt: str, max_tokens: int = 500) -> str:
-    """Call Gemini with exponential backoff retry on transient errors.
+_BATCH_RESPONSE_SCHEMA = {
+    "type": "ARRAY",
+    "items": {
+        "type": "OBJECT",
+        "properties": {
+            "id": {"type": "INTEGER"},
+            "score": {"type": "INTEGER", "minimum": 0, "maximum": 100},
+            "decision": {"type": "BOOLEAN"},
+            "justification": {"type": "STRING"},
+        },
+        "required": ["id", "score", "decision", "justification"],
+    },
+}
 
-    `model` here is a genai.Client (new SDK); we use client.models.generate_content().
-    """
-    for attempt in range(MAX_RETRIES):
-        try:
-            response = model.models.generate_content(
-                model=_GEMINI_MODEL,
-                contents=prompt,
-                config=GenerateContentConfig(
-                    temperature=0.1,
-                    max_output_tokens=max_tokens,
-                ),
+
+def _call_gemini_once(
+    model,
+    prompt: str,
+    max_tokens: int = 500,
+    *,
+    structured: bool = False,
+) -> str:
+    """Perform one Gemini request; quota errors are never retried here."""
+    global _gemini_dead_for_session, _gemini_unavailable_reason
+    if _gemini_dead_for_session:
+        raise GeminiQuotaError(_gemini_unavailable_reason or "Gemini indisponible pour ce run")
+
+    kwargs = {
+        "temperature": 0.1,
+        "max_output_tokens": max_tokens,
+    }
+    if structured:
+        kwargs.update(
+            response_mime_type="application/json",
+            response_schema=_BATCH_RESPONSE_SCHEMA,
+        )
+    try:
+        response = model.models.generate_content(
+            model=_GEMINI_MODEL,
+            contents=prompt,
+            config=GenerateContentConfig(**kwargs),
+        )
+        return (response.text or "").strip()
+    except Exception as exc:
+        if _is_quota_error(exc):
+            _gemini_dead_for_session = True
+            _gemini_unavailable_reason = f"{type(exc).__name__}: {exc}"
+            log.error(
+                "Gemini quota/auth indisponible pour le reste du run; "
+                "aucune nouvelle requête Gemini ne sera envoyée."
             )
-            return (response.text or "").strip()
-        except Exception as e:
-            err_str = str(e)
-            is_transient = any(
-                kw in err_str.lower()
-                for kw in ["503", "429", "connection", "timeout", "reset", "aborted"]
-            )
-            if is_transient and attempt < MAX_RETRIES - 1:
-                wait = (2 ** attempt) + 1  # 2s, 3s, 5s
-                log.warning(
-                    f"Gemini transient error (attempt {attempt + 1}/{MAX_RETRIES}): {e}. "
-                    f"Retry in {wait}s..."
-                )
-                time.sleep(wait)
-            else:
-                raise
-    return ""  # unreachable
+            raise GeminiQuotaError(_gemini_unavailable_reason) from exc
+        raise
+
+
+def _call_gemini_with_retry(model, prompt: str, max_tokens: int = 500) -> str:
+    """Compatibility helper for the semantic audit: one request, no 429 retry."""
+    return _call_gemini_once(model, prompt, max_tokens=max_tokens)
 
 
 def _apply_llm_result(offer: JobOffer, result: dict, provider: str) -> None:
     """Apply LLM JSON result to an offer."""
-    offer.score_gemini = int(result.get("score", 0))
-    offer.resume_gemini = result.get("resume", "")
-    offer.raison_score = result.get("raison_score", "")
-    offer.pertinent = result.get("pertinent", False)
-    log.info(
-        f"{provider}: '{offer.entreprise}' - Score: {offer.score_gemini}/100 - Pertinent: {offer.pertinent}"
-    )
+    score = int(result["score"])
+    if not 0 <= score <= 100:
+        raise ValueError(f"score hors limites: {score}")
+    decision = result.get("decision", result.get("pertinent"))
+    if not isinstance(decision, bool):
+        raise ValueError("décision LLM absente ou non booléenne")
+    justification = str(
+        result.get("justification")
+        or result.get("raison_score")
+        or ""
+    ).strip()
+    if not justification:
+        raise ValueError("justification LLM absente")
+    offer.score_gemini = score
+    offer.resume_gemini = str(result.get("resume") or justification)
+    offer.raison_score = justification
+    offer.pertinent = decision
+    offer.scoring_method = provider.lower()
+    offer.scoring_status = "accepted" if decision else "rejected"
 
 
 def _score_with_groq(offer: JobOffer, system_prompt: str, user_prompt: str) -> bool:
@@ -619,10 +673,7 @@ def _score_with_groq(offer: JobOffer, system_prompt: str, user_prompt: str) -> b
         return False
 
 
-def score_offer(offer: JobOffer, model=None) -> JobOffer:
-    """Score a single offer. Cascade: Claude → Gemini → Groq → heuristique."""
-    global _gemini_dead_for_session, _anthropic_dead_for_session
-
+def _single_offer_prompt(offer: JobOffer) -> tuple[str, str]:
     user_prompt = f"""OFFRE À ÉVALUER :
 Titre : {offer.titre}
 Entreprise : {offer.entreprise}
@@ -633,61 +684,53 @@ Durée : {offer.duree or "Non précisée"}
 Date de début : {offer.date_debut or "Non précisée"}
 Date de publication : {offer.date_creation or "Non précisée"}
 Source : {offer.source}"""
+    return _build_system_prompt(), user_prompt
 
-    system_prompt = _build_system_prompt()
 
-    # Étape 1 : Claude Sonnet 4.6 (qualité raisonnement supérieure)
+def _mark_heuristic_unscored(offer: JobOffer, reason: str = "llm_unavailable") -> None:
+    """Keep a diagnostic heuristic score without making the offer insertable."""
+    score, resume, raison = _heuristic_score(offer)
+    offer.score_gemini = score
+    offer.resume_gemini = resume
+    offer.raison_score = f"{reason}: {raison}"
+    offer.pertinent = False
+    offer.scoring_method = "heuristic"
+    offer.scoring_status = "unscored"
+
+
+def _score_with_secondary_or_heuristic(offer: JobOffer) -> JobOffer:
+    """Try configured secondary LLMs, then retain a fail-closed diagnostic score."""
+    global _anthropic_dead_for_session
+    system_prompt, user_prompt = _single_offer_prompt(offer)
+
     if config.ANTHROPIC_API_KEY and not _anthropic_dead_for_session:
         try:
             text = _call_anthropic(system_prompt, user_prompt, max_tokens=600)
             text = _clean_json_text(text)
-            _apply_llm_result(offer, json.loads(text), "Claude")
+            _apply_llm_result(offer, json.loads(text), "claude")
             return offer
         except Exception as e:
             err_low = str(e).lower()
             if "429" in err_low or "rate_limit" in err_low or "insufficient_quota" in err_low or "401" in err_low or "403" in err_low:
                 if not _anthropic_dead_for_session:
-                    log.warning(f"Claude quota/auth dead pour la session : {type(e).__name__}. Bascule sur Gemini.")
+                    log.warning(f"Claude quota/auth indisponible pour ce run : {type(e).__name__}.")
                 _anthropic_dead_for_session = True
             else:
                 log.warning(f"Claude scoring failed for '{offer.titre}': {e}")
 
-    # Étape 2 : Gemini (Vertex puis AI Studio en interne)
-    if model is None:
-        try:
-            model = _init_model()
-        except Exception:
-            model = None
-    if model is not None and not _gemini_dead_for_session:
-        try:
-            text = _call_gemini_with_retry(model, system_prompt + "\n\n" + user_prompt)
-            text = _clean_json_text(text)
-            _apply_llm_result(offer, json.loads(text), "Gemini")
-            return offer
-        except Exception as e:
-            if _is_quota_error(e):
-                if not _gemini_dead_for_session:
-                    log.warning(f"Gemini quota/auth dead pour la session : {type(e).__name__}. Bascule sur Groq.")
-                _gemini_dead_for_session = True
-            else:
-                log.warning(f"Gemini scoring failed for '{offer.titre}': {e}")
-
-    # Étape 3 : Groq
     if config.GROQ_API_KEY and _score_with_groq(offer, system_prompt, user_prompt):
         return offer
 
-    # Étape 4 : Heuristique keyword
-    score, resume, raison = _heuristic_score(offer)
-    offer.score_gemini = score
-    offer.resume_gemini = resume
-    offer.raison_score = raison
-    offer.pertinent = score >= config.SCORE_THRESHOLD
-    log.info(f"Heuristic: '{offer.entreprise}' - Score: {score}/100")
+    _mark_heuristic_unscored(offer)
     return offer
 
 
-def _score_batch(batch: list[tuple[int, JobOffer]], model) -> None:
-    """Score a batch of offers in a single Gemini call. Modifies offers in place."""
+def score_offer(offer: JobOffer, model=None) -> JobOffer:
+    """Compatibility entry point; never issues an individual Gemini request."""
+    return _score_with_secondary_or_heuristic(offer)
+
+
+def _build_batch_prompt(batch: list[tuple[int, JobOffer]]) -> str:
     parts = []
     for idx, (_, offer) in enumerate(batch):
         parts.append(
@@ -702,53 +745,139 @@ Date de début : {offer.date_debut or "Non précisée"}
 Date de publication : {offer.date_creation or "Non précisée"}
 Source : {offer.source}"""
         )
+    return _build_batch_system_prompt() + "\n\n" + "\n\n".join(parts)
 
-    user_prompt = "\n\n".join(parts)
-    max_tokens = 300 * len(batch)
 
+def _parse_complete_batch(text: str, expected_count: int) -> list[dict]:
+    """Validate an all-or-nothing Gemini batch response."""
     try:
-        text = _call_gemini_with_retry(
-            model, _build_batch_system_prompt() + "\n\n" + user_prompt, max_tokens=max_tokens
+        results = json.loads(_clean_json_text(text))
+    except (TypeError, json.JSONDecodeError) as exc:
+        raise GeminiBatchValidationError(f"JSON invalide ou tronqué: {exc}") from exc
+    if not isinstance(results, list):
+        raise GeminiBatchValidationError("la réponse racine n'est pas un tableau")
+    if len(results) != expected_count:
+        raise GeminiBatchValidationError(
+            f"batch incomplet: {len(results)}/{expected_count} résultats"
         )
-        text = _clean_json_text(text)
 
-        results = json.loads(text)
-        if not isinstance(results, list):
-            results = [results]
+    by_id: dict[int, dict] = {}
+    for result in results:
+        if not isinstance(result, dict):
+            raise GeminiBatchValidationError("un résultat n'est pas un objet")
+        try:
+            result_id = result["id"]
+            score = result["score"]
+        except KeyError as exc:
+            raise GeminiBatchValidationError(f"id/score invalide: {result!r}") from exc
+        if isinstance(result_id, bool) or not isinstance(result_id, int):
+            raise GeminiBatchValidationError(f"identifiant non entier: {result_id!r}")
+        if isinstance(score, bool) or not isinstance(score, int):
+            raise GeminiBatchValidationError(f"score non entier pour id {result_id}: {score!r}")
+        decision = result.get("decision")
+        justification = result.get("justification")
+        if result_id in by_id:
+            raise GeminiBatchValidationError(f"identifiant dupliqué: {result_id}")
+        if not 0 <= score <= 100:
+            raise GeminiBatchValidationError(f"score hors limites pour id {result_id}")
+        if not isinstance(decision, bool):
+            raise GeminiBatchValidationError(f"décision invalide pour id {result_id}")
+        if decision != (score >= config.SCORE_THRESHOLD):
+            raise GeminiBatchValidationError(
+                f"décision incohérente avec le seuil pour id {result_id}"
+            )
+        if not isinstance(justification, str) or not justification.strip():
+            raise GeminiBatchValidationError(f"justification absente pour id {result_id}")
+        by_id[result_id] = {
+            "score": score,
+            "decision": decision,
+            "justification": justification.strip(),
+        }
 
-        # Map results by id
-        results_by_id = {}
-        for r in results:
-            rid = r.get("id")
-            if rid is not None:
-                results_by_id[int(rid)] = r
+    expected_ids = set(range(expected_count))
+    if set(by_id) != expected_ids:
+        missing = sorted(expected_ids - set(by_id))
+        extra = sorted(set(by_id) - expected_ids)
+        raise GeminiBatchValidationError(f"identifiants invalides: absents={missing}, extras={extra}")
+    return [by_id[index] for index in range(expected_count)]
 
-        for idx, (_, offer) in enumerate(batch):
-            r = results_by_id.get(idx)
-            if r:
-                offer.score_gemini = int(r.get("score", 0))
-                offer.resume_gemini = r.get("resume", "")
-                offer.raison_score = r.get("raison_score", "")
-                offer.pertinent = r.get("pertinent", False)
-                log.info(
-                    f"Gemini: '{offer.entreprise}' - Score: {offer.score_gemini}/100 - Pertinent: {offer.pertinent}"
-                )
-            else:
-                # Fallback: score individually
-                log.warning(f"Gemini batch: missing result for '{offer.titre}', scoring individually")
-                score_offer(offer, model)
 
-    except Exception as e:
-        global _gemini_dead_for_session
-        if _is_quota_error(e):
-            if not _gemini_dead_for_session:
-                log.warning(f"Gemini batch quota/auth ({type(e).__name__}). Cascade Groq→heuristique pour la suite.")
-            _gemini_dead_for_session = True
-        else:
-            log.warning(f"Gemini batch scoring failed: {e}. Fallback individuel.")
-        # Score chaque offre via la cascade (Gemini déjà mort → ira direct à Groq ou heuristique)
-        for _, offer in batch:
-            score_offer(offer, model)
+def _score_batch_once(batch: list[tuple[int, JobOffer]], model) -> None:
+    """Score and atomically apply one complete structured Gemini batch."""
+    text = _call_gemini_once(
+        model,
+        _build_batch_prompt(batch),
+        max_tokens=max(1200, 180 * len(batch)),
+        structured=True,
+    )
+    results = _parse_complete_batch(text, len(batch))
+    # Apply only after the complete response has passed every validation.
+    for (_, offer), result in zip(batch, results):
+        _apply_llm_result(offer, result, "gemini")
+
+
+def _fallback_batch(batch: list[tuple[int, JobOffer]], reason: str) -> None:
+    for _, offer in batch:
+        _score_with_secondary_or_heuristic(offer)
+        if offer.scoring_method == "heuristic":
+            offer.raison_score = f"{reason}: {offer.raison_score}"
+
+
+def _score_batch_resilient(batch: list[tuple[int, JobOffer]], model) -> None:
+    """Retry malformed output once, then split without ever calling per offer."""
+    if not batch:
+        return
+    if model is None or _gemini_dead_for_session:
+        _fallback_batch(batch, _gemini_unavailable_reason or "llm_unavailable")
+        return
+
+    last_error = None
+    for attempt in (1, 2):
+        try:
+            _score_batch_once(batch, model)
+            return
+        except GeminiQuotaError as exc:
+            _fallback_batch(batch, "gemini_quota_exhausted")
+            return
+        except Exception as exc:
+            last_error = exc
+            log.warning(
+                f"Batch Gemini invalide/échoué ({len(batch)} offres), "
+                f"tentative {attempt}/2: {type(exc).__name__}: {exc}"
+            )
+
+    if len(batch) >= MIN_GEMINI_BATCH_SIZE * 2:
+        midpoint = len(batch) // 2
+        log.warning(
+            f"Découpage du batch Gemini de {len(batch)} offres en "
+            f"{midpoint}+{len(batch) - midpoint}."
+        )
+        _score_batch_resilient(batch[:midpoint], model)
+        _score_batch_resilient(batch[midpoint:], model)
+        return
+
+    _fallback_batch(
+        batch,
+        f"gemini_batch_invalid:{type(last_error).__name__ if last_error else 'unknown'}",
+    )
+
+
+def _score_batch(batch: list[tuple[int, JobOffer]], model) -> None:
+    """Backward-compatible wrapper around resilient batch scoring."""
+    _score_batch_resilient(batch, model)
+
+
+def _iter_gemini_batches(offers: list[JobOffer]):
+    """Yield batches up to BATCH_SIZE while avoiding a one-offer remainder."""
+    start = 0
+    total = len(offers)
+    while start < total:
+        size = min(BATCH_SIZE, total - start)
+        if total - (start + size) == 1 and size > MIN_GEMINI_BATCH_SIZE:
+            size -= 1
+        end = start + size
+        yield [(index, offers[index]) for index in range(start, end)]
+        start = end
 
 
 def _parse_date(date_str: str | None) -> datetime | None:
@@ -787,7 +916,7 @@ def _freshness_bonus(days_old: int) -> int:
 
 
 def _apply_freshness_bonus(offers: list[JobOffer]) -> None:
-    """Apply freshness bonus to all scored offers. Modifies offers in place."""
+    """Apply freshness, without promoting heuristic/unscored offers."""
     now = datetime.now(timezone.utc)
     adjusted = 0
 
@@ -804,8 +933,14 @@ def _apply_freshness_bonus(offers: list[JobOffer]) -> None:
         else:
             offer.score_final = base_score
 
-        # Re-evaluate pertinence based on final score
-        offer.pertinent = offer.score_final >= config.SCORE_THRESHOLD
+        if offer.scoring_method in {"gemini", "claude", "groq"}:
+            offer.pertinent = offer.score_final >= config.SCORE_THRESHOLD
+            offer.scoring_status = "accepted" if offer.pertinent else "rejected"
+        else:
+            # A local score is useful for diagnostics only. It can never make
+            # an offer eligible for Notion insertion.
+            offer.pertinent = False
+            offer.scoring_status = "unscored"
 
     log.info(f"Fraîcheur: {adjusted} offres ajustées (bonus/malus appliqué)")
 
@@ -813,7 +948,13 @@ def _apply_freshness_bonus(offers: list[JobOffer]) -> None:
 def score_offers(
     offers: list[JobOffer], diagnostics: dict | None = None
 ) -> list[JobOffer]:
-    """Score all offers with Gemini in batches. Returns only pertinent ones."""
+    """Score in validated LLM batches; return only LLM-accepted offers."""
+    global _gemini_dead_for_session, _gemini_unavailable_reason
+    global _anthropic_dead_for_session
+    # Session means one pipeline run, not the lifetime of a warm cloud process.
+    _gemini_dead_for_session = False
+    _gemini_unavailable_reason = None
+    _anthropic_dead_for_session = False
     if not offers:
         return []
 
@@ -954,38 +1095,37 @@ def score_offers(
     if diagnostics is not None:
         diagnostics["sent_to_scoring_ids"] = {id(o) for o in filtered}
 
-    # Si Claude (Anthropic) est configuré, on score individuellement via cascade
-    # (Claude est plus précis que Gemini batch sur le raisonnement nuancé)
-    if config.ANTHROPIC_API_KEY:
-        log.info(f"Scoring via Claude Sonnet (cascade Claude→Gemini→Groq→heuristique)")
-        for i, offer in enumerate(filtered):
-            score_offer(offer)
-            if (i + 1) % 20 == 0 or i + 1 == total:
-                log.info(f"Scoring: {i+1}/{total} offres scorées")
-            time.sleep(0.1)  # léger throttle pour rate limit
-    else:
-        # Pas de Claude → batch Gemini (plus rapide pour gros volume)
-        model = _init_model()
-        for batch_start in range(0, total, BATCH_SIZE):
-            batch_end = min(batch_start + BATCH_SIZE, total)
-            batch = [(i, filtered[i]) for i in range(batch_start, batch_end)]
-            _score_batch(batch, model)
-            scored_so_far = batch_end
-            if scored_so_far % 20 == 0 or scored_so_far == total:
-                log.info(f"Gemini: {scored_so_far}/{total} offres scorées")
-            if batch_end < total:
-                time.sleep(0.5)
+    model = None
+    try:
+        model = _init_model() if total else None
+    except Exception as exc:
+        _gemini_unavailable_reason = f"gemini_not_configured:{type(exc).__name__}"
+        log.warning(f"Gemini indisponible au démarrage du scoring: {exc}")
 
-    log.info(f"Scoring: {total} offres scorées au total")
+    for batch in _iter_gemini_batches(filtered):
+        _score_batch_resilient(batch, model)
+        log.info(f"Scoring traité: {batch[-1][0] + 1}/{total} offres")
 
     # Apply freshness bonus to compute score_final
     _apply_freshness_bonus(filtered)
 
-    pertinent = [o for o in filtered if o.pertinent]
-    log.info(
-        f"Gemini: {len(pertinent)}/{total} offres pertinentes "
-        f"(seuil >= {config.SCORE_THRESHOLD})"
-    )
+    pertinent = [
+        o for o in filtered
+        if o.pertinent and o.scoring_method in {"gemini", "claude", "groq"}
+    ]
+
+    for offer in filtered:
+        decision = {
+            "accepted": "acceptée",
+            "rejected": "rejetée",
+            "unscored": "non scorée",
+        }.get(offer.scoring_status or "", offer.scoring_status or "inconnue")
+        score = offer.score_final if offer.score_final is not None else offer.score_gemini
+        log.info(
+            f"{offer.source} | {offer.entreprise} | {offer.titre} | "
+            f"{score if score is not None else '-'} | "
+            f"{offer.scoring_method or 'none'} | {decision}"
+        )
 
     pertinent = sorted(
         pertinent,
@@ -993,10 +1133,47 @@ def score_offers(
         reverse=True,
     )
     if diagnostics is not None:
-        diagnostics["scoring_rejected_ids"] = {
-            id(o) for o in filtered if not o.pertinent
+        diagnostics["scored_by_gemini_ids"] = {
+            id(o) for o in filtered if o.scoring_method == "gemini"
         }
+        diagnostics["scored_by_secondary_llm_ids"] = {
+            id(o) for o in filtered if o.scoring_method in {"claude", "groq"}
+        }
+        diagnostics["scored_by_heuristic_ids"] = {
+            id(o) for o in filtered if o.scoring_method == "heuristic"
+        }
+        diagnostics["unscored_ids"] = {
+            id(o) for o in filtered if o.scoring_status == "unscored"
+        }
+        diagnostics["scoring_rejected_ids"] = {
+            id(o) for o in filtered if o.scoring_status == "rejected"
+        }
+        diagnostics["scoring_accepted_ids"] = {id(o) for o in pertinent}
         diagnostics["pertinent_ids"] = {id(o) for o in pertinent}
+        diagnostics["unscored_offers"] = [
+            {
+                "source": o.source,
+                "entreprise": o.entreprise,
+                "titre": o.titre,
+                "url": o.url,
+                "reason": o.raison_score,
+            }
+            for o in filtered if o.scoring_status == "unscored"
+        ]
+    gemini_count = sum(o.scoring_method == "gemini" for o in filtered)
+    secondary_count = sum(o.scoring_method in {"claude", "groq"} for o in filtered)
+    heuristic_count = sum(o.scoring_method == "heuristic" for o in filtered)
+    unscored_count = sum(o.scoring_status == "unscored" for o in filtered)
+    rejected_count = sum(o.scoring_status == "rejected" for o in filtered)
+    log.info(
+        "Scoring:\n"
+        f"Gemini: {gemini_count}\n"
+        f"LLM secondaire: {secondary_count}\n"
+        f"Heuristique diagnostic: {heuristic_count}\n"
+        f"Non scorées: {unscored_count}\n"
+        f"Acceptées: {len(pertinent)}\n"
+        f"Rejetées: {rejected_count}"
+    )
     log.info(
         f"Tri par pertinence logicielle applique. Top 5 : "
         f"{[(o.titre[:40], o.score_final or o.score_gemini) for o in pertinent[:5]]}"
@@ -1008,6 +1185,9 @@ def score_offers(
 def audit_duplicates(offers: list[JobOffer]) -> list[JobOffer]:
     """Smart deduplication using Gemini to find semantic duplicates."""
     if len(offers) < 2:
+        return offers
+    if _gemini_dead_for_session:
+        log.warning("Audit sémantique ignoré: Gemini est indisponible pour le reste du run.")
         return offers
 
     try:

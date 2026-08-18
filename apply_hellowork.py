@@ -242,7 +242,9 @@ def process(pg, offer):
         if tel.count() and tel.is_visible(timeout=1500):
             tel.click()
             tel.fill("")
-            tel.type(PHONE or "0600000000", delay=15)  # chiffres seuls (HW refuse +/espaces)
+            if not PHONE:
+                raise RuntimeError("CANDIDATE_PHONE manquant: aucun numéro ne sera inventé")
+            tel.type(PHONE, delay=15)  # chiffres seuls (HW refuse +/espaces)
             pg.wait_for_timeout(500)
             fin = pg.locator("button:has-text('Postuler'):visible").last
             if fin.count():

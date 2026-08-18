@@ -727,18 +727,12 @@ async def workday_login(page, email: str, password: str) -> str:
 # ─────────────────────────────────────────────────────────────────────────────
 
 
-APLITRAK_STANDARD_FIELDS = {
-    'first_name_2': 'Prénom',
-    'last_name_3': 'Nom',
-    'e-mail_address_4': 'you@example.com',
-    'phone-number_phone__home__5': '600000000',
-}
-
-
 async def aplitrak_fill_personal(page, profile=None) -> None:
-    """Fill standard Aplitrak personal-info inputs (best-effort)."""
-    data = {**APLITRAK_STANDARD_FIELDS, **(profile or {})}
+    """Fill Aplitrak personal inputs only from explicit real profile data."""
+    data = profile or {}
     for sel, val in data.items():
+        if not val:
+            continue
         try:
             await _fill_text_verified(page.locator(f'#{sel}'), val)
         except Utf8IntegrityError:
@@ -952,15 +946,11 @@ async def lba_open_modal(page) -> bool:
 
 
 async def lba_fill_personal(page, profile=None) -> None:
-    """Fill LBA modal personal info fields. Defaults to Prénom's identity."""
-    data = {
-        'applicant_first_name': 'Prénom',
-        'applicant_last_name': 'Nom',
-        'applicant_email': 'you@example.com',
-        'applicant_phone': '0600000000',
-        **(profile or {}),
-    }
+    """Fill LBA personal fields only from an explicitly supplied profile."""
+    data = profile or {}
     for sel, val in data.items():
+        if not val:
+            continue
         try:
             await _fill_text_verified(page.locator(f'#{sel}'), val)
         except Utf8IntegrityError:
@@ -975,8 +965,8 @@ async def lba_fill_personal(page, profile=None) -> None:
 
 
 async def lba_fill_alternance(page, duree_label='12 mois',
-                                formation_desc="Cinquième année à l'Votre École, spécialité Intelligence Artificielle (rentrée octobre 2026)",
-                                rythm='3 semaines entreprise / 1 semaine école',
+                                formation_desc='',
+                                rythm='',
                                 ldm: str = '') -> None:
     """Fill alternance-specific LBA modal fields.
 
@@ -994,12 +984,14 @@ async def lba_fill_alternance(page, duree_label='12 mois',
         except Exception:
             pass
 
-    try: await _fill_text_verified(page.locator('#applicant_formation_description'), formation_desc)
-    except Utf8IntegrityError: raise
-    except Exception: pass
-    try: await _fill_text_verified(page.locator('#applicant_rythm_description'), rythm)
-    except Utf8IntegrityError: raise
-    except Exception: pass
+    if formation_desc:
+        try: await _fill_text_verified(page.locator('#applicant_formation_description'), formation_desc)
+        except Utf8IntegrityError: raise
+        except Exception: pass
+    if rythm:
+        try: await _fill_text_verified(page.locator('#applicant_rythm_description'), rythm)
+        except Utf8IntegrityError: raise
+        except Exception: pass
     if ldm:
         try: await _fill_text_verified(page.locator('#applicant_message'), ldm)
         except Utf8IntegrityError: raise

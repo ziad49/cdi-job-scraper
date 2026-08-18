@@ -1,4 +1,5 @@
 import base64
+import hashlib
 import json
 import subprocess
 from pathlib import Path
@@ -48,7 +49,7 @@ def test_suspicious_corruption_in_source_is_blocked():
     assert "question-mark-inside-word" in result["reasons"]
 
 
-def test_utf8_report_and_apply_state_preserve_unicode(monkeypatch, tmp_path):
+def test_utf8_report_hashes_unicode_and_apply_state_preserves_values(monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path)
     page_id = "page-utf8"
     for index, value in enumerate(REQUIRED_VALUES):
@@ -73,7 +74,16 @@ def test_utf8_report_and_apply_state_preserve_unicode(monkeypatch, tmp_path):
     raw_report = Path(".apply-state/utf8-codex.json").read_bytes()
     raw_state = Path(".apply-state/session.json").read_bytes()
     assert b"?" not in raw_report
-    assert "Développeur" in raw_report.decode("utf-8", errors="strict")
+    report = json.loads(raw_report.decode("utf-8", errors="strict"))
+    assert report["status"] == "passed"
+    assert report["complete"] is True
+    assert len(report["checks"]) == len(REQUIRED_VALUES)
+    for check, value in zip(report["checks"], REQUIRED_VALUES):
+        expected_hash = hashlib.sha256(value.encode("utf-8")).hexdigest()
+        assert check["exact"] is True
+        assert check["source_contains_unicode"] is True
+        assert check["source_sha256"] == expected_hash
+        assert check["actual_sha256"] == expected_hash
     state = json.loads(raw_state.decode("utf-8", errors="strict"))
     assert state["entreprise"] == "École d’ingénieur"
     assert state["poste"] == "Développeur – Île-de-France"

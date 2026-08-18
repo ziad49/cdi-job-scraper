@@ -1,3 +1,5 @@
+import argparse
+import re
 import time
 
 import requests
@@ -6,8 +8,13 @@ import config
 from models.job_offer import JobOffer
 from utils.logger import get_logger
 from utils.result_pool import round_robin_unique
+from utils.string_utils import normalize_text
 
 log = get_logger(__name__)
+
+_CONTENT_RANGE_RE = re.compile(
+    r"^(?:[A-Za-z]+\s+)?(?P<start>\d+)-(?P<end>\d+)/(?P<total>\d+|\*)$"
+)
 
 
 def _get_access_token() -> str:
@@ -25,7 +32,9 @@ def _get_access_token() -> str:
         timeout=30,
     )
     if resp.status_code != 200:
-        log.error(f"France Travail auth response: {resp.status_code} - {resp.text}")
+        # Do not log the response body: an OAuth provider may echo diagnostic
+        # request data, including a client identifier.
+        log.error(f"France Travail auth response: HTTP {resp.status_code}")
     resp.raise_for_status()
     return resp.json()["access_token"]
 
@@ -64,10 +73,47 @@ def _search_offers(
         if resp.status_code == 204:
             return []
 
-        if resp.status_code != 200:
+        if resp.status_code not in {200, 206}:
             raise RuntimeError(
                 f"France Travail search '{keywords}': HTTP {resp.status_code} - {resp.text[:200]}"
             )
+
+        # France Travail normally answers ranged searches with 206 and headers
+        # such as ``Content-Range: offres 0-29/123``. The query already advances
+        # by the requested page size, so no alternate cursor is necessary.
+        response_headers = getattr(resp, "headers", {}) or {}
+        content_range = response_headers.get("Content-Range", "")
+        accept_ranges = response_headers.get("Accept-Ranges", "")
+        if content_range:
+            match = _CONTENT_RANGE_RE.match(content_range.strip())
+            if match:
+                actual_start = int(match.group("start"))
+                actual_end = int(match.group("end"))
+                total = match.group("total")
+                log.debug(
+                    "France Travail pagination: demandé %s-%s, reçu %s-%s/%s "
+                    "(Accept-Ranges=%s)",
+                    start,
+                    end,
+                    actual_start,
+                    actual_end,
+                    total,
+                    accept_ranges or "non précisé",
+                )
+                if actual_start != start or actual_end > end:
+                    log.warning(
+                        "France Travail pagination inattendue: demandé %s-%s, "
+                        "Content-Range=%s",
+                        start,
+                        end,
+                        content_range,
+                    )
+            else:
+                log.warning(
+                    "France Travail Content-Range non reconnu: %s", content_range
+                )
+        elif resp.status_code == 206:
+            log.debug("France Travail: HTTP 206 sans Content-Range")
 
         data = resp.json()
         return data.get("resultats", [])
@@ -132,7 +178,7 @@ def _parse_offer(raw: dict) -> JobOffer:
     )
 
 
-def scrape() -> list[JobOffer]:
+def scrape(*, access_token: str | None = None) -> list[JobOffer]:
     """Scrape CDI offers in the configured departments."""
     log.info("France Travail: Début du scraping")
 
@@ -141,10 +187,13 @@ def scrape() -> list[JobOffer]:
             "FRANCE_TRAVAIL_CLIENT_ID / FRANCE_TRAVAIL_CLIENT_SECRET absents"
         )
 
-    try:
-        token = _get_access_token()
-    except Exception as e:
-        raise RuntimeError(f"authentification OAuth impossible: {e}") from e
+    if access_token:
+        token = access_token
+    else:
+        try:
+            token = _get_access_token()
+        except Exception as e:
+            raise RuntimeError(f"authentification OAuth impossible: {e}") from e
 
     buckets: list[list[dict]] = []
     request_errors: list[str] = []
@@ -197,3 +246,98 @@ def scrape() -> list[JobOffer]:
 
     log.info(f"France Travail: {len(all_offers)} offres trouvées")
     return all_offers
+
+
+def _is_cdi(offer: JobOffer) -> bool:
+    """Apply the same fail-closed contract recognition as the central pipeline."""
+    contract = normalize_text(str(offer.type_contrat or "")).lower()
+    return any(
+        token in contract for token in ("cdi", "duree indeterminee", "permanent")
+    )
+
+
+def _safe_error(exc: BaseException, *extra_secrets: str) -> str:
+    """Remove configured OAuth credentials from any diagnostic error message."""
+    message = str(exc)
+    for secret in (
+        config.FRANCE_TRAVAIL_CLIENT_ID,
+        config.FRANCE_TRAVAIL_CLIENT_SECRET,
+        *extra_secrets,
+    ):
+        if secret:
+            message = message.replace(secret, "<masqué>")
+    return message
+
+
+def diagnose() -> dict[str, int]:
+    """Run France Travail discovery stages without scoring or Notion writes."""
+    from services.geo_filter import is_in_zone
+    from utils.deduplicator import deduplicate_offers
+
+    if not config.FRANCE_TRAVAIL_CLIENT_ID or not config.FRANCE_TRAVAIL_CLIENT_SECRET:
+        print(
+            "Authentification OAuth : ERREUR — "
+            "FRANCE_TRAVAIL_CLIENT_ID / FRANCE_TRAVAIL_CLIENT_SECRET absents"
+        )
+        raise RuntimeError("identifiants OAuth France Travail absents")
+
+    try:
+        token = _get_access_token()
+    except Exception as exc:
+        print(f"Authentification OAuth : ERREUR — {_safe_error(exc)}")
+        raise RuntimeError("authentification OAuth France Travail impossible") from exc
+
+    print("Authentification OAuth : OK")
+
+    try:
+        offers = scrape(access_token=token)
+    except Exception as exc:
+        print(f"Erreur HTTP/API pendant le scraping : {_safe_error(exc, token)}")
+        raise
+
+    cdi_offers = [offer for offer in offers if _is_cdi(offer)]
+    unique_offers = deduplicate_offers(cdi_offers)
+    geographic_offers = [
+        offer
+        for offer in unique_offers
+        if is_in_zone(offer.ville, offer.description)
+    ]
+
+    stats = {
+        "raw": len(offers),
+        "cdi": len(cdi_offers),
+        "non_cdi": len(offers) - len(cdi_offers),
+        "after_dedup": len(unique_offers),
+        "after_geo": len(geographic_offers),
+    }
+
+    print(f"Offres brutes récupérées : {stats['raw']}")
+    print(f"CDI reconnus : {stats['cdi']}")
+    print(f"Non-CDI supprimés : {stats['non_cdi']}")
+    print(f"Après déduplication : {stats['after_dedup']}")
+    print(f"Après filtre géographique : {stats['after_geo']}")
+    return stats
+
+
+def _main() -> int:
+    parser = argparse.ArgumentParser(
+        description="Diagnostic France Travail sans scoring ni Notion"
+    )
+    parser.add_argument(
+        "--diagnose",
+        action="store_true",
+        help="teste OAuth puis exécute les étapes locales de découverte",
+    )
+    args = parser.parse_args()
+    if not args.diagnose:
+        parser.print_help()
+        return 0
+    try:
+        diagnose()
+    except Exception:
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(_main())

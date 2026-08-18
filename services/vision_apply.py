@@ -26,6 +26,7 @@ from dotenv import load_dotenv
 load_dotenv()
 import anthropic
 from anthropic import Anthropic
+import config
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PW = r"playwright-cli"
@@ -34,48 +35,48 @@ MODEL = os.environ.get("ANTHROPIC_VISION_MODEL", "claude-sonnet-4-6")
 SCREENSHOTS_DIR = os.path.join(ROOT, ".tmp", "vision_screenshots")
 os.makedirs(SCREENSHOTS_DIR, exist_ok=True)
 
-CV_VISUAL = os.path.join(ROOT, ".playwright-cli-claude", "CV_Candidat.pdf").replace("\\", "/")
-CV_ATS = os.path.join(ROOT, ".playwright-cli-claude", "CV_Candidat_ATS.pdf").replace("\\", "/")
-LDM_PATH = os.path.join(ROOT, ".playwright-cli-claude", "LDM_Candidat.pdf").replace("\\", "/")
-PHOTO_PATH = "C:/Users/you/OneDrive/Desktop/ALTERNANCE - STAGE/ALTERNANCE/photo.png"
+CV_VISUAL = (config.CANDIDATE_CV_PATH or "").replace("\\", "/")
+CV_ATS = CV_VISUAL
+LDM_PATH = os.path.join(
+    ROOT,
+    ".playwright-cli-claude",
+    f"LDM_{config.CANDIDATE_FILENAME_SLUG}.pdf",
+).replace("\\", "/")
+
+
+def _current_profile_context() -> str:
+    identity = [
+        f"Full name: {config.CANDIDATE_FULL_NAME or ''}",
+        f"First name: {config.CANDIDATE_FIRST_NAME or ''}",
+        f"Last name: {config.CANDIDATE_LAST_NAME or ''}",
+        f"Email: {config.CANDIDATE_EMAIL or ''}",
+        f"Phone: {config.CANDIDATE_PHONE or ''}",
+        f"City: {config.CANDIDATE_CITY or ''}",
+        f"Address: {config.CANDIDATE_ADDRESS or ''}",
+        f"LinkedIn: {config.CANDIDATE_LINKEDIN_URL or ''}",
+        f"Portfolio: {config.CANDIDATE_PORTFOLIO_URL or ''}",
+    ]
+    profile = ""
+    path = config.CANDIDATE_PROFILE_PATH
+    if path and os.path.exists(path):
+        with open(path, "r", encoding="utf-8") as stream:
+            profile = stream.read().strip()
+    return "\n".join(identity) + "\n\nCURRENT CV PROFILE:\n" + profile
 
 PROFILE_SYSTEM = """You are an expert at filling out job application web forms automatically. You will be shown screenshots and HTML snippets of job application pages.
 
-CANDIDATE PROFILE (Prénom Nom):
-- Full name: Prénom Nom
-- First name: Prénom
-- Last name: Nom
-- Civility: Mr / Monsieur
-- Email: you@example.com
-- Phone: +33600000000 (or 0600000000 if no +)
-- Birth date: 1 May 2004 (or 27/05/2004 — DD/MM/YYYY)
-- Nationality: Française / French
-- Address: 1 rue Exemple, 75001 VotreVille, France
-- City for forms: VotreVille (66000) or "VotreVille" depending on field
-- Region: Occitanie
-- LinkedIn: https://www.linkedin.com/in/your-handle/
-- GitHub: https://github.com/Prénom-NOM
-- Website: https://your-project.example
-- Driving license: B
-- Marital status: Célibataire / Single
-- Languages: Français (natif), Anglais B2 (TOEIC), Espagnol B2
-- Education level: Bac+5 / Master 2 / Ingénieur (currently 5th year Votre École, Computer Science & AI)
-- Job target: alternance / contrat d'apprentissage (October 2026 to September 2027)
-- Job preferred title: Ingénieur IA / Data Scientist / Data Engineer
-- Salary expectation: 22000 EUR/an or "à négocier"
-- Availability: October 2026
-- Mobility: France entière (préférence Sud)
-- Experience: founder VotreProjet (SaaS B2G RAG Mistral AI, depuis 12/2025), Votre Micro-Entreprise freelance (n8n, OCR, depuis 01/2025)
-- Education: Votre École Cycle Ingé IA (2024-2027) Angers, CPGE MPSI/MP (2022-2024) VotreVille, Bac (2022)
-- Skills: Python, PyTorch, Scikit-learn, LLM (Mistral, OpenAI), RAG, Prompt Engineering, Next.js, TypeScript, Supabase, Docker, Git, SQL, n8n, OCR
-- Cover letter (LDM): use a brief motivation if needed (max 1500 chars):
-  "Étudiant-ingénieur en 5e année à l'Votre École (spécialité IA), je recherche un contrat d'apprentissage 1 an (oct 2026 - sept 2027). Fondateur de VotreProjet (SaaS B2G RAG/Mistral), consultant Votre Micro-Entreprise (n8n/OCR/IA). CPGE MPSI/MP + Erasmus Riga + Santiago. Stack Python/PyTorch/LLM/RAG/Next.js. Très intéressé par votre offre — disponible pour échanger."
+CANDIDATE PROFILE — sole source of truth:
+%s
+
+Use only facts explicitly present above or in project configuration. Never infer
+birth date, nationality, work authorization, address, degree, experience,
+language level or any other unavailable personal information.
+Salary expectation, only when requested: 43000 EUR gross per year.
 
 FILE PATHS (for upload actions):
 - CV PDF (visual): %s
 - CV PDF (ATS plain text): %s
 - LDM PDF: %s
-- Photo PNG: %s
 
 CV SELECTION RULE:
 - If site looks like big company / ATS (Workday, SuccessFactors, Talent-Soft, etc) → use CV ATS
@@ -106,7 +107,7 @@ RULES:
 6. Always include the final submit_button action last.
 7. NEVER hallucinate selectors — only use what's visible in screenshot/HTML.
 8. Return ONLY the JSON, no explanation outside.
-""" % (CV_VISUAL, CV_ATS, LDM_PATH, PHOTO_PATH)
+""" % (_current_profile_context(), CV_VISUAL, CV_ATS, LDM_PATH)
 
 
 def _client():

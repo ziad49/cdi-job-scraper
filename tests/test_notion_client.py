@@ -20,7 +20,7 @@ class FakeResponse:
         return self._json_data
 
 
-def test_update_offer_status_uses_status_payload(monkeypatch):
+def test_update_offer_status_uses_select_payload(monkeypatch):
     captured = {}
 
     def fake_patch(url, headers=None, json=None, timeout=None):
@@ -31,7 +31,7 @@ def test_update_offer_status_uses_status_payload(monkeypatch):
     monkeypatch.setattr(notion.requests, "patch", fake_patch)
 
     assert notion.update_offer_status("page-1", "En attente") is True
-    assert captured["json"] == {"properties": {"Statut": {"status": {"name": "En attente"}}}}
+    assert captured["json"] == {"properties": {"Statut": {"select": {"name": "En attente"}}}}
 
 
 def test_get_offer_page_reads_normalized_properties(monkeypatch):
@@ -42,7 +42,7 @@ def test_get_offer_page_reads_normalized_properties(monkeypatch):
             "Entreprise": {"title": [{"plain_text": "ACME"}]},
             "Poste": {"rich_text": [{"plain_text": "Data Engineer"}]},
             "Ville": {"rich_text": [{"plain_text": "Paris"}]},
-            "Statut": {"status": {"name": "À postuler"}},
+            "Statut": {"select": {"name": "À postuler"}},
             "Notes": {"rich_text": [{"plain_text": "note"}]},
             "Contact": {"rich_text": [{"plain_text": "hr@example.com"}]},
         },
